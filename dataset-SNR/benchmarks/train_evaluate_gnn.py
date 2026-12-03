@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Unified Stratified Dataset Audit + GNN (GINEConv) & GCN (GCNConv) Trainer + Diagnostic Plots.
+"""Unified Stratified Dataset Audit + Edge-Aware GNN (GINEConv) Trainer + Diagnostic Plots.
 
-Reads regenerated JSONL circuit datasets produced by DARTS (export_jsonl.jl schema),
-verifies stratified SNR distributions (>= 0.85 up to empirical SNR_max), trains and
-evaluates both an edge-aware Graph Isomorphism Network (GINEConv) and a Graph Convolutional
-Network (GCNConv) on each logic gate individually and on the unified multi-gate dataset,
+Reads standardized JSONL/JSONL.GZ circuit datasets, verifies stratified SNR distributions
+(>= 0.85 up to empirical SNR_max), trains and evaluates an edge-aware Graph Isomorphism Network
+(GINEConv) on each logic gate individually and on the unified multi-gate dataset,
 and renders clear high-DPI diagnostic figures for behavioral inspection.
 """
 
@@ -36,7 +35,7 @@ from sklearn.model_selection import StratifiedShuffleSplit
 from torch import nn
 from torch_geometric.data import Data
 from torch_geometric.loader import DataLoader
-from torch_geometric.nn import GCNConv, GINEConv, global_max_pool, global_mean_pool
+from torch_geometric.nn import GINEConv, global_max_pool, global_mean_pool
 
 # ==============================================================================
 # Cello Eco1C1G1T1.UCF.json Canonical Protein Vocabulary & Legacy Mapping
@@ -277,7 +276,7 @@ def load_jsonl_dataset(jsonl_path: Path, include_gate_onehot: bool = False) -> t
 
 
 # ==============================================================================
-# Models: GINEConv (Edge-Aware GNN) & GCNConv (Spectral GCN)
+# Model: GINEConv (Edge-Aware GNN)
 # ==============================================================================
 class SNRGINEModel(nn.Module):
     """Edge-aware Graph Isomorphism Network (GINEConv) with residual LayerNorm + Mean/Max readout."""
@@ -315,44 +314,6 @@ class SNRGINEModel(nn.Module):
         for conv, norm in zip(self.convs, self.norms):
             res = x
             x = conv(x, data.edge_index, data.edge_attr)
-            x = norm(F.silu(x))
-            x = F.dropout(x, p=self.dropout, training=self.training)
-            x = x + res
-        pooled = torch.cat([global_mean_pool(x, data.batch), global_max_pool(x, data.batch)], dim=-1)
-        return self.head(pooled).view(-1)
-
-
-class SNRGCNModel(nn.Module):
-    """Spectral Graph Convolutional Network (GCNConv) with residual LayerNorm + Mean/Max readout."""
-
-    def __init__(self, in_dim: int, hidden: int = 96, layers: int = 3, dropout: float = 0.15):
-        super().__init__()
-        self.dropout = dropout
-        self.node_enc = nn.Sequential(
-            nn.Linear(in_dim, hidden),
-            nn.LayerNorm(hidden),
-            nn.SiLU(),
-        )
-        self.convs = nn.ModuleList()
-        self.norms = nn.ModuleList()
-        for _ in range(layers):
-            self.convs.append(GCNConv(hidden, hidden, add_self_loops=True, normalize=True))
-            self.norms.append(nn.LayerNorm(hidden))
-
-        self.head = nn.Sequential(
-            nn.Linear(hidden * 2, hidden),
-            nn.SiLU(),
-            nn.Dropout(dropout),
-            nn.Linear(hidden, hidden // 2),
-            nn.SiLU(),
-            nn.Linear(hidden // 2, 1),
-        )
-
-    def forward(self, data: Data) -> torch.Tensor:
-        x = self.node_enc(data.x)
-        for conv, norm in zip(self.convs, self.norms):
-            res = x
-            x = conv(x, data.edge_index)
             x = norm(F.silu(x))
             x = F.dropout(x, p=self.dropout, training=self.training)
             x = x + res
@@ -446,7 +407,6 @@ def compute_regression_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> dict[s
 
 def train_and_evaluate_model(
     model_name: str,
-    model_cls_name: str,
     train_data: list[Data],
     val_data: list[Data],
     test_data: list[Data],
@@ -462,10 +422,7 @@ def train_and_evaluate_model(
     in_dim = train_data[0].x.shape[1]
     edge_dim = train_data[0].edge_attr.shape[1]
 
-    if model_cls_name == "GINE":
-        model: nn.Module = SNRGINEModel(in_dim, edge_dim, hidden=hidden, layers=layers, dropout=dropout).to(device)
-    else:
-        model = SNRGCNModel(in_dim, hidden=hidden, layers=layers, dropout=dropout).to(device)
+    model: nn.Module = SNRGINEModel(in_dim, edge_dim, hidden=hidden, layers=layers, dropout=dropout).to(device)
 
     optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=2e-4)
     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode="min", factor=0.5, patience=18, min_lr=1e-5)
@@ -593,13 +550,12 @@ def plot_all_diagnostics(
     fig.savefig(plots_dir / "01_stratified_snr_distributions.png", dpi=240)
     plt.close(fig)
 
-    # 2. GNN vs GCN Performance Benchmark Bar Chart
+    # 2. GNN Performance Benchmark Bar Chart
     bench_rows = []
     for target_name, res_pair in gate_results.items():
-        for arch in ("GINE_GNN", "GCN_Baseline"):
-            if arch in res_pair:
-                m = res_pair[arch]["metrics"]
-                bench_rows.append({"Target": target_name, "Model": arch, **m})
+        if "GINE_GNN" in res_pair:
+            m = res_pair["GINE_GNN"]["metrics"]
+            bench_rows.append({"Target": target_name, "Model": "GINE_GNN", **m})
     df_bench = pd.DataFrame(bench_rows)
     if not df_bench.empty:
         fig, axes = plt.subplots(1, 3, figsize=(16.5, 5.0))
@@ -608,20 +564,19 @@ def plot_all_diagnostics(
             ["r2", "mae", "pearson_r"],
             ["Coeficiente R^2 (Maior = Melhor)", "MAE em SNR (Menor = Melhor)", "Correlação de Pearson r (Maior = Melhor)"],
         ):
-            sns.barplot(data=df_bench, x="Target", y=metric, hue="Model", palette=["#2563eb", "#f59e0b"], ax=ax)
+            sns.barplot(data=df_bench, x="Target", y=metric, color="#2563eb", ax=ax)
             ax.set_title(title, fontweight="bold")
             ax.set_xlabel("Porta Lógica / Conjunto")
             ax.tick_params(axis="x", rotation=25)
-            ax.legend(loc="upper left", fontsize=8.5, framealpha=0.9)
             ax.set_ylim(top=df_bench[metric].max() * 1.18)
             for container in ax.containers:
                 ax.bar_label(container, fmt="%.2f", fontsize=8, padding=2)
-        fig.suptitle("Comparação GNN (GINEConv Edge-Aware) vs GCN (GCNConv Espectral) na Predição de SNR", fontsize=14, fontweight="bold")
+        fig.suptitle("Desempenho da GNN (GINEConv Edge-Aware) na Predição de SNR", fontsize=14, fontweight="bold")
         fig.tight_layout(rect=[0, 0, 1, 0.94])
-        fig.savefig(plots_dir / "02_gnn_vs_gcn_benchmark_per_gate.png", dpi=240)
+        fig.savefig(plots_dir / "02_gnn_benchmark_per_gate.png", dpi=240)
         plt.close(fig)
 
-    # 3. True vs Predicted SNR Scatter Grid (GINE_GNN & GCN_Baseline overlay)
+    # 3. True vs Predicted SNR Scatter Grid (GINE_GNN)
     targets = list(gate_results.keys())
     nt = len(targets)
     tc = min(3, nt)
@@ -633,15 +588,8 @@ def plot_all_diagnostics(
         gnn_r = pair["GINE_GNN"]
         yt = gnn_r["y_true"]
         yp_gnn = gnn_r["y_pred"]
-        if "GCN_Baseline" in pair:
-            gcn_r = pair["GCN_Baseline"]
-            yp_gcn = gcn_r["y_pred"]
-            lo = min(float(yt.min()), float(yp_gnn.min()), float(yp_gcn.min())) - 0.05
-            hi = max(float(yt.max()), float(yp_gnn.max()), float(yp_gcn.max())) + 0.05
-            ax.scatter(yt, yp_gcn, s=26, alpha=0.55, color="#f59e0b", label=f"GCN (R2={gcn_r['metrics']['r2']:.2f}, MAE={gcn_r['metrics']['mae']:.3f})")
-        else:
-            lo = min(float(yt.min()), float(yp_gnn.min())) - 0.05
-            hi = max(float(yt.max()), float(yp_gnn.max())) + 0.05
+        lo = min(float(yt.min()), float(yp_gnn.min())) - 0.05
+        hi = max(float(yt.max()), float(yp_gnn.max())) + 0.05
         ax.scatter(yt, yp_gnn, s=28, alpha=0.72, color="#2563eb", label=f"GINE GNN (R2={gnn_r['metrics']['r2']:.2f}, MAE={gnn_r['metrics']['mae']:.3f})")
         ax.plot([lo, hi], [lo, hi], "k--", linewidth=1.3, alpha=0.8, label="Ideal (y = x)")
         ax.set_xlim(lo, hi)
@@ -652,7 +600,7 @@ def plot_all_diagnostics(
         ax.legend(fontsize=7.8, loc="upper left")
     for idx in range(nt, tr * tc):
         axes[idx // tc][idx % tc].axis("off")
-    fig.suptitle("Calibração de Predição: SNR Real (SSA) vs Predito (GINE-GNN vs GCN)", fontsize=14, fontweight="bold")
+    fig.suptitle("Calibração de Predição: SNR Real (SSA) vs Predito (GINE-GNN)", fontsize=14, fontweight="bold")
     fig.tight_layout(rect=[0, 0, 1, 0.95])
     fig.savefig(plots_dir / "03_true_vs_predicted_scatter.png", dpi=240)
     plt.close(fig)
@@ -664,26 +612,21 @@ def plot_all_diagnostics(
 
     # Left: MAE by SNR Bucket
     err_rows = []
-    for arch_label, arch_key in [("GINE-GNN", "GINE_GNN"), ("GCN-Baseline", "GCN_Baseline")]:
-        if arch_key in p_res:
-            for row in p_res[arch_key]["predictions"]:
-                err_rows.append({"Balde SNR": row["snr_bin"], "Modelo": arch_label, "Erro Absoluto": row["abs_err"]})
+    if "GINE_GNN" in p_res:
+        for row in p_res["GINE_GNN"]["predictions"]:
+            err_rows.append({"Balde SNR": row["snr_bin"], "Modelo": "GINE-GNN", "Erro Absoluto": row["abs_err"]})
     df_err = pd.DataFrame(err_rows)
     ordered_bins = [b for b in [bin_label(e + 0.01) for e in STRAT_EDGES[:-1]] if b in set(df_err["Balde SNR"])]
-    sns.barplot(data=df_err, x="Balde SNR", y="Erro Absoluto", hue="Modelo", order=ordered_bins, palette=["#2563eb", "#f59e0b"], ax=axes[0])
+    sns.barplot(data=df_err, x="Balde SNR", y="Erro Absoluto", color="#2563eb", order=ordered_bins, ax=axes[0])
     axes[0].set_title(f"Erro Médio (MAE) por Faixa Estratificada — {primary_key}", fontweight="bold")
     axes[0].tick_params(axis="x", rotation=25)
     axes[0].set_ylabel("MAE |Pred - Real|")
 
     # Right: Train / Val Smooth L1 Curves (or Signed Residual Calibration in --plots-only)
     h_gnn = pd.DataFrame(p_res["GINE_GNN"].get("history", []))
-    h_gcn = pd.DataFrame(p_res["GCN_Baseline"].get("history", [])) if "GCN_Baseline" in p_res else pd.DataFrame()
     if not h_gnn.empty:
         axes[1].plot(h_gnn["epoch"], h_gnn["train_loss"], color="#2563eb", alpha=0.45, label="GINE Train")
         axes[1].plot(h_gnn["epoch"], h_gnn["val_loss"], color="#1d4ed8", linewidth=2.0, label="GINE Val")
-        if not h_gcn.empty:
-            axes[1].plot(h_gcn["epoch"], h_gcn["train_loss"], color="#f59e0b", alpha=0.45, linestyle="--", label="GCN Train")
-            axes[1].plot(h_gcn["epoch"], h_gcn["val_loss"], color="#d97706", linewidth=2.0, linestyle="--", label="GCN Val")
         axes[1].set_title(f"Curvas de Convergência (Smooth L1 Loss) — {primary_key}", fontweight="bold")
         axes[1].set_xlabel("Época")
         axes[1].set_ylabel("Loss")
@@ -691,12 +634,11 @@ def plot_all_diagnostics(
     else:
         res_rows = []
         for tgt_name, pair_r in gate_results.items():
-            for arch_lbl, arch_k in [("GINE-GNN", "GINE_GNN"), ("GCN-Baseline", "GCN_Baseline")]:
-                if arch_k in pair_r:
-                    for yt_v, yp_v in zip(pair_r[arch_k]["y_true"], pair_r[arch_k]["y_pred"]):
-                        res_rows.append({"Target": tgt_name, "Modelo": arch_lbl, "Residuo (Pred - Real)": float(yp_v - yt_v)})
+            if "GINE_GNN" in pair_r:
+                for yt_v, yp_v in zip(pair_r["GINE_GNN"]["y_true"], pair_r["GINE_GNN"]["y_pred"]):
+                    res_rows.append({"Target": tgt_name, "Modelo": "GINE-GNN", "Residuo (Pred - Real)": float(yp_v - yt_v)})
         df_res = pd.DataFrame(res_rows)
-        sns.boxplot(data=df_res, x="Target", y="Residuo (Pred - Real)", hue="Modelo", palette=["#2563eb", "#f59e0b"], showfliers=False, ax=axes[1])
+        sns.boxplot(data=df_res, x="Target", y="Residuo (Pred - Real)", color="#2563eb", showfliers=False, ax=axes[1])
         axes[1].axhline(0.0, color="#dc2626", linestyle="--", linewidth=1.3, label="Zero Viés")
         axes[1].set_title("Distribuição dos Resíduos (Predito - Real) por Porta", fontweight="bold")
         axes[1].tick_params(axis="x", rotation=25)
@@ -749,7 +691,7 @@ def plot_all_diagnostics(
 # Main Pipeline CLI
 # ==============================================================================
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Train/Evaluate GINE-GNN & GCN on Stratified Circuit Datasets")
+    parser = argparse.ArgumentParser(description="Train/Evaluate GINE-GNN on Stratified Circuit Datasets")
     parser.add_argument("--input-dir", type=Path, required=True, help="Directory containing <GATE>_stratified.jsonl files")
     parser.add_argument("--output-dir", type=Path, required=True, help="Directory for trained weights, metrics, CSVs, and PNG plots")
     parser.add_argument("--epochs", type=int, default=140)
@@ -759,7 +701,6 @@ def main() -> int:
     parser.add_argument("--num-layers", type=int, default=3)
     parser.add_argument("--dropout", type=float, default=0.15)
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--gnn-only", action="store_true", help="Skip GCN baseline and evaluate only GINE_GNN")
     parser.add_argument("--plots-only", action="store_true", help="Re-generate all 5 diagnostic PNGs from saved CSV/JSON results")
     args = parser.parse_args()
 
@@ -780,7 +721,7 @@ def main() -> int:
         for m in all_metas:
             if isinstance(m.get("repressors"), str):
                 m["repressors"] = ast.literal_eval(m["repressors"])
-        with (out_dir / "gnn_gcn_metrics_summary.json").open("r", encoding="utf-8") as fp:
+        with (out_dir / "gnn_metrics_summary.json").open("r", encoding="utf-8") as fp:
             metrics_list = json.load(fp)
         gate_results: dict[str, dict[str, Any]] = defaultdict(dict)
         for item in metrics_list:
@@ -850,49 +791,47 @@ def main() -> int:
             targets_to_run.append((g, gs))
 
     for target_name, ds in targets_to_run:
-        print(f"\n=== Training GINE-GNN & GCN on {target_name} (N={len(ds)}) ===", flush=True)
+        print(f"\n=== Training GINE-GNN on {target_name} (N={len(ds)}) ===", flush=True)
         tr_ds, va_ds, te_ds = stratified_split(ds, seed=args.seed)
         standardize_splits(tr_ds, va_ds, te_ds)
 
         pair_res: dict[str, Any] = {}
-        arch_runs = [("GINE_GNN", "GINE")] if args.gnn_only else [("GINE_GNN", "GINE"), ("GCN_Baseline", "GCN")]
-        for label, cls_key in arch_runs:
-            res = train_and_evaluate_model(
-                model_name=f"{target_name}_{label}",
-                model_cls_name=cls_key,
-                train_data=tr_ds,
-                val_data=va_ds,
-                test_data=te_ds,
-                epochs=args.epochs,
-                batch_size=args.batch_size,
-                lr=args.lr,
-                hidden=args.hidden_channels,
-                layers=args.num_layers,
-                dropout=args.dropout,
-                device=device,
-                out_dir=models_dir,
-            )
-            pair_res[label] = res
-            m = res["metrics"]
-            print(
-                f"  [{label:12s}] R2={m['r2']:.4f} | MAE={m['mae']:.4f} | RMSE={m['rmse']:.4f} | Pearson={m['pearson_r']:.4f} | Spearman={m['spearman_rho']:.4f}",
-                flush=True,
-            )
-            metrics_summary.append({
-                "target": target_name,
-                "model": label,
-                "n_total": len(ds),
-                "n_train": len(tr_ds),
-                "n_val": len(va_ds),
-                "n_test": len(te_ds),
-                **m,
-            })
-            pd.DataFrame(res["predictions"]).to_csv(preds_dir / f"{target_name}_{label}_test_preds.csv", index=False)
+        label = "GINE_GNN"
+        res = train_and_evaluate_model(
+            model_name=f"{target_name}_{label}",
+            train_data=tr_ds,
+            val_data=va_ds,
+            test_data=te_ds,
+            epochs=args.epochs,
+            batch_size=args.batch_size,
+            lr=args.lr,
+            hidden=args.hidden_channels,
+            layers=args.num_layers,
+            dropout=args.dropout,
+            device=device,
+            out_dir=models_dir,
+        )
+        pair_res[label] = res
+        m = res["metrics"]
+        print(
+            f"  [{label:12s}] R2={m['r2']:.4f} | MAE={m['mae']:.4f} | RMSE={m['rmse']:.4f} | Pearson={m['pearson_r']:.4f} | Spearman={m['spearman_rho']:.4f}",
+            flush=True,
+        )
+        metrics_summary.append({
+            "target": target_name,
+            "model": label,
+            "n_total": len(ds),
+            "n_train": len(tr_ds),
+            "n_val": len(va_ds),
+            "n_test": len(te_ds),
+            **m,
+        })
+        pd.DataFrame(res["predictions"]).to_csv(preds_dir / f"{target_name}_{label}_test_preds.csv", index=False)
 
         gate_results[target_name] = pair_res
 
-    pd.DataFrame(metrics_summary).to_csv(out_dir / "gnn_gcn_metrics_summary.csv", index=False)
-    with (out_dir / "gnn_gcn_metrics_summary.json").open("w", encoding="utf-8") as fp:
+    pd.DataFrame(metrics_summary).to_csv(out_dir / "gnn_metrics_summary.csv", index=False)
+    with (out_dir / "gnn_metrics_summary.json").open("w", encoding="utf-8") as fp:
         json.dump(metrics_summary, fp, indent=2)
 
     plot_all_diagnostics(all_metas, gate_results, plots_dir)

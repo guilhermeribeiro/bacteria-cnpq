@@ -44,19 +44,33 @@ struct RealProteinParams
 end
 
 const PROTEIN_LIBRARY = [
-    RealProteinParams(:SrpR, 0.0005, 3.000, 1.000, 2.0),
-    RealProteinParams(:PhlF, 0.0005, 3.000, 1.000, 2.0),
-    RealProteinParams(:AmeR, 0.0005, 3.000, 1.000, 2.0),
-    RealProteinParams(:BetI, 0.0005, 3.000, 1.000, 2.0),
-    RealProteinParams(:QacR, 0.0005, 3.000, 1.000, 2.0),
-    RealProteinParams(:AmtR, 0.0005, 3.000, 1.000, 2.0),
+    RealProteinParams(:SrpR, 0.003, 1.300, 0.010, 2.9),
+    RealProteinParams(:PhlF, 0.010, 3.900, 0.030, 4.0),
+    RealProteinParams(:AmeR, 0.200, 3.800, 0.090, 1.4),
+    RealProteinParams(:BetI, 0.070, 3.800, 0.410, 2.4),
+    RealProteinParams(:QacR, 0.018, 2.820, 0.137, 1.6),
+    RealProteinParams(:AmtR, 0.001, 4.060, 0.088, 2.3),
+    RealProteinParams(:S2_SrpR, 0.003, 2.100, 0.040, 2.6),
+    RealProteinParams(:P3_PhlF, 0.020, 6.800, 0.230, 4.2),
+    RealProteinParams(:Q1_QacR, 0.010, 2.400, 0.050, 2.7),
+    RealProteinParams(:B1_BM3R1, 0.004, 0.500, 0.040, 3.4),
+    RealProteinParams(:L1_LitR, 0.070, 4.300, 0.050, 1.7),
+    RealProteinParams(:A1_AmtR, 0.060, 3.800, 0.070, 1.6),
+    RealProteinParams(:E1_BetI, 0.070, 3.800, 0.410, 2.4),
+    RealProteinParams(:H1_HlyIIR, 0.070, 2.500, 0.190, 2.6),
+    RealProteinParams(:I1_IcaRA, 0.080, 2.200, 0.100, 1.4),
+    RealProteinParams(:R1_PsrA, 0.200, 5.900, 0.190, 1.8),
+    RealProteinParams(:F1_AmeR, 0.200, 3.800, 0.090, 1.4),
+    RealProteinParams(:N1_LmrA, 0.200, 2.200, 0.180, 2.1),
     RealProteinParams(:Vazio, 0.0, 0.0, 1.0, 1.0)
 ]
 
-function RealOperon(params::RealProteinParams, node_id::Int=0)
+function RealOperon(params::RealProteinParams, node_id::Int=0; scale_kd::Bool=true)
     suffix = node_id > 0 ? string("_n", node_id) : ""
-    R = Dimer(1.0, 1.0, 1/60; name=Symbol(string(params.name), suffix))
-    return RegulatedPromoter(params.ymin, params.ymax, R, 1.0 / params.Kd, 1.0; name=Symbol("p", string(params.name), suffix))
+    n_int = max(1, round(Int, params.n))
+    R = Multimer(1.0, 1.0, 1.0 / 60.0, n_int; name=Symbol(string(params.name), suffix))
+    kd_mol = scale_kd ? ((180.0 / n_int) * params.Kd) : params.Kd
+    return RegulatedPromoter(params.ymin, params.ymax, R, 1.0 / kd_mol, 1.0; name=Symbol("p", string(params.name), suffix))
 end
 
 function get_components_from_json(json_path::String, N::Int)
@@ -68,10 +82,10 @@ function get_components_from_json(json_path::String, N::Int)
     
     inputs = []
     @named LacI = InputSpecies(1 * log(2) / 90)
-    push!(inputs, RegulatedPromoter(0.0005, 3.0, LacI, 1.0, 1.0; name=:pTac))
+    push!(inputs, RegulatedPromoter(0.0034, 2.8, LacI, 1.0 / 0.5, 1.0; name=:pTac))
     
     @named TetR = InputSpecies(1 * log(2) / 90)
-    push!(inputs, RegulatedPromoter(0.0005, 3.0, TetR, 1.0, 1.0; name=:pTet))
+    push!(inputs, RegulatedPromoter(0.0013, 4.4, TetR, 1.0 / 0.5, 1.0; name=:pTet))
     
     internal_comps = []
     for j in 3:N-1
@@ -80,7 +94,7 @@ function get_components_from_json(json_path::String, N::Int)
         if !isnothing(idx) && PROTEIN_LIBRARY[idx].name != :Vazio
             push!(internal_comps, RealOperon(PROTEIN_LIBRARY[idx], j))
         else
-            push!(internal_comps, RealOperon(RealProteinParams(Symbol("Node", j), 0.0, 0.0, 1.0, 1.0), j))
+            push!(internal_comps, RealOperon(RealProteinParams(Symbol("Node", j), 0.0, 0.0, 1.0, 1.0), j; scale_kd=false))
         end
     end
     

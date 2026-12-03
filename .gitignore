@@ -1,0 +1,7 @@
+# Local build artifacts and temporary packages
+*.tar.gz
+*_deploy_pkg/
+dataset-SNR/parity_poc/
+__pycache__/
+*.pyc
+.DS_Store

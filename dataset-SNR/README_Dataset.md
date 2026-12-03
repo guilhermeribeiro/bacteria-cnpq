@@ -1,4 +1,34 @@
-# Cello UCF - Gene Circuit Topology Dataset
+# Cello UCF - Multi-Scale Gene Circuit & SNR Dataset (175,364 Circuits)
+
+Os datasets padronizados organizados por porta lógica (`<gate>-dataset/circuit_dataset_<GATE>_<ENS>.jsonl.gz`) contêm **175.364 topologias únicas** de circuitos genéticos simulados via **Gillespie SSA exato (`Direct()`)** em três tamanhos de ensemble estocástico (`ENS = 20`, `32` e `256`) cobrindo todas as 7 portas lógicas (`NOT`, `NOR`, `NAND`, `AND`, `OR`, `XOR`, `XNOR`), estratificados por faixas de SNR (`>= 0.85`).
+
+## 📦 Inventário Atual (`.jsonl.gz`)
+
+| Porta | `ENS = 20` | `ENS = 32` | `ENS = 256` | Total por Porta |
+|:---|---:|---:|---:|---:|
+| `NOT`  | 11.631 | 11.115 | 2.125 | **24.871** |
+| `NOR`  | 11.571 | 11.431 | 2.051 | **25.053** |
+| `NAND` | 12.509 | 11.239 | 2.057 | **25.805** |
+| `AND`  | 11.072 | 11.032 | 2.290 | **24.394** |
+| `OR`   | 11.392 | 11.624 | 2.122 | **25.138** |
+| `XOR`  | 11.978 | 11.508 | 1.762 | **25.248** |
+| `XNOR` | 11.841 | 11.086 | 1.928 | **24.855** |
+| **Total** | **81.994** | **79.035** | **14.335** | **175.364** |
+
+### Como ler diretamente em Python (sem descompactar em disco)
+
+```python
+import gzip, json
+
+with gzip.open("not-dataset/circuit_dataset_NOT_256.jsonl.gz", "rt", encoding="utf-8") as fp:
+    records = [json.loads(line) for line in fp if line.strip()]
+```
+
+Ou via `pandas`: `df = pd.read_json("not-dataset/circuit_dataset_NOT_256.jsonl.gz", lines=True)`.
+
+---
+
+## Histórico — Versão Inicial (`circuit_dataset.jsonl`)
 
 Este dataset `circuit_dataset.jsonl`, é composto por **12.000 amostras** de topologias de circuitos genéticos simulados com alta precisão estocástica. O dataset foi gerado utilizando Algoritmos Genéticos Cartesianos (CGP) em Julia, buscando descobrir topologias viáveis de portas lógicas biológicas a partir da biblioteca real de proteínas do Cello UCF.
 Ele foi projetado especificamente como combustível para treinar modelos preditivos de **Graph Neural Networks (GNN)**, atuando como um "modelo substituto" (surrogate model) para simulações caras de equações diferenciais/estocásticas.
